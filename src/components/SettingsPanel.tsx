@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { api, type AgyStatus } from '../lib/api';
 import { engineLabel, getEngine } from '../lib/engine';
-import { saveSettings, useAppSettings } from '../lib/preferences';
+import { saveSettings, THEME_OPTIONS, useAppSettings } from '../lib/preferences';
 
 type SettingsTab =
   | 'display'
@@ -260,18 +260,40 @@ export function SettingsPanel({
 
           {tab === 'display' && (
             <section className="settings-section">
-              <h2 className="settings-section-title">화면</h2>
-              <div className="settings-line">
-                <span>테마</span>
-                <strong className="settings-value">다크</strong>
+              <h2 className="settings-section-title">테마</h2>
+              <div className="settings-theme-grid" role="radiogroup" aria-label="테마 선택">
+                {THEME_OPTIONS.map((item) => {
+                  const selected = settings.theme === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`settings-theme-card ${selected ? 'selected' : ''}`}
+                      onClick={() => update('theme', item.id)}
+                    >
+                      <span
+                        className="settings-theme-swatch"
+                        style={{ background: item.bg }}
+                        aria-hidden="true"
+                      >
+                        <i style={{ background: item.accent }} />
+                      </span>
+                      <span className="settings-theme-meta">
+                        <strong>{item.label}</strong>
+                        <small>{item.desc}</small>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
               <div className="settings-line">
                 <span>밀도</span>
                 <strong className="settings-value">보통</strong>
               </div>
               <p className="settings-note">
-                모바일 화면을 기준으로 한 다크 테마입니다. 화면 설정은 이 기기에만
-                저장됩니다.
+                선택한 테마는 이 기기에 즉시 저장되고 모든 화면에 적용됩니다.
               </p>
             </section>
           )}

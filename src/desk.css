@@ -671,6 +671,19 @@
   top: calc(100% + 8px);
   right: 0;
   z-index: 160;
+  transform-origin: top right;
+  animation: deskMenuPopIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes deskMenuPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .desk-menu-pop .menu-kbd {
@@ -4486,12 +4499,41 @@
   margin-top: 2px;
 }
 
+.desk-tool-group-detail {
+  padding: 6px 8px 8px;
+}
+
+.desk-tool-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.desk-tool-group-list .desk-tool-card,
+.desk-tool-group-list .desk-agy-tool {
+  margin: 0;
+}
+
 .desk-agy-tool .tool-main {
   gap: 9px;
 }
 
 .desk-agy-answer {
   margin: 12px 0 0;
+  animation: deskFreebuffFlowIn 0.34s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.desk-agy-answer.is-streaming .desk-agy-md > :last-child::after {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 0.95em;
+  margin-left: 3px;
+  border-radius: 1px;
+  background: currentColor;
+  vertical-align: -0.12em;
+  opacity: 0.58;
+  animation: caretBlink 1s steps(2, end) infinite;
 }
 
 .desk-agy-md {
@@ -4506,9 +4548,89 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 10px 0 2px;
-  color: #8b8781;
-  font-size: 12px;
+  align-self: flex-start;
+  margin: 8px 0 2px;
+  padding: 5px 10px;
+  border: 1px solid var(--lg-border-soft);
+  border-radius: 999px;
+  background: var(--lg-surface-1);
+  color: var(--muted);
+  font-size: 11.5px;
+  animation: deskWorkingPulse 2s ease-in-out infinite;
+}
+
+@keyframes deskWorkingPulse {
+  0%, 100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.desk-agy-user,
+.desk-freebuff-msg {
+  animation: deskFreebuffFlowIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.desk-agy-tool,
+.desk-freebuff-think {
+  animation: deskFreebuffFlowIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.desk-agy-tool .tool-main,
+.desk-freebuff-tool > summary,
+.desk-freebuff-think > summary {
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.desk-agy-tool .tool-chev,
+.desk-freebuff-tool .desk-tool-chev,
+.desk-freebuff-think .desk-think-chev {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.desk-agy-tool .tool-detail,
+.desk-freebuff-tool-detail,
+.desk-freebuff-think-body {
+  animation: deskRevealExpand 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes deskRevealExpand {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.desk-agent,
+.desk-wt-btn {
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background 0.16s ease;
+}
+
+.desk-agent:active,
+.desk-wt-btn:active {
+  transform: scale(0.985);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desk-menu-pop,
+  .desk-agy-working,
+  .desk-agy-user,
+  .desk-freebuff-msg,
+  .desk-agy-tool,
+  .desk-freebuff-think,
+  .desk-agy-answer,
+  .desk-term-block,
+  .desk-agy-tool .tool-detail,
+  .desk-freebuff-tool-detail,
+  .desk-freebuff-think-body {
+    animation: none !important;
+  }
 }
 
 .desk-agy-compose {
@@ -6867,7 +6989,8 @@
 }
 
 .desk-freebuff-agent.is-streaming .desk-transcript-md > :last-child::after,
-.desk-freebuff-think-body.is-streaming .desk-transcript-md > :last-child::after {
+.desk-freebuff-think-body.is-streaming .desk-transcript-md > :last-child::after,
+.desk-term-block.is-streaming .desk-term-line:last-child::after {
   content: '';
   display: inline-block;
   width: 5px;
@@ -6878,6 +7001,10 @@
   vertical-align: -0.12em;
   opacity: 0.58;
   animation: caretBlink 1s steps(2, end) infinite;
+}
+
+.desk-term-block {
+  animation: deskFreebuffFlowIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .desk-freebuff-think {

@@ -129,7 +129,7 @@ function CodexMarkdown({
   return (
     <div
       className={`${className} md`}
-      data-fx="bounce"
+      data-fx="ember"
       onClick={handleMarkdownClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />

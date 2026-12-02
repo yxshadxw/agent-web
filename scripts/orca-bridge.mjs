@@ -42,7 +42,7 @@ const MAX_BODY = 1_000_000;
 const MAX_ATTACHMENT_BODY = 30 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const ATTACHMENT_DIR = join(homedir(), '.orca', 'agent-web-attachments');
-const CACHE_MS = 8_000;
+const CACHE_MS = 1_200;
 const FREEBUFF_SESSION_MESSAGE_LIMIT = 80;
 const FREEBUFF_SESSION_ENTRY_LIMIT = 1_000;
 const FREEBUFF_SESSION_TEXT_MAX = 120_000;
@@ -2139,6 +2139,169 @@ function enrichAgyTools(entries, state = '', sessionId = '') {
   return entries;
 }
 
+function parseAgyBrainFile(filePath, limit = 120) {
+  const info = statSync(filePath);
+  const tailLimit = 2 * 1024 * 1024;
+  const tailStart = Math.max(0, info.size - tailLimit);
+  let tailText = readFileSlice(filePath, tailStart, info.size - tailStart);
+  if (tailStart > 0) {
+    const firstNl = tailText.indexOf('\n');
+    if (firstNl !== -1) tailText = tailText.slice(firstNl + 1);
+  }
+
+  const rows = [];
+  for (const line of tailText.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      rows.push(JSON.parse(line));
+    } catch {
+      // skip malformed line
+    }
+  }
+
+  const entries = [];
+  let latestModel = null;
+  let lastToolEntries = [];
+  for (const row of rows) {
+    if (row?.type === 'USER_INPUT' && typeof row.content === 'string') {
+      lastToolEntries = [];
+      const reqMatch = row.content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+      const rawText = reqMatch
+        ? reqMatch[1]
+        : row.content
+            .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+            .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, '');
+      const text = rawText.trim();
+      if (text) entries.push({ kind: 'message', role: 'user', text });
+      continue;
+    }
+    if (row?.type === 'GENERIC' && typeof row.content === 'string' && lastToolEntries.length) {
+      const targetTool = lastToolEntries.shift();
+      const out = row.content.trim();
+      if (targetTool && out && !targetTool.output) {
+        targetTool.output = out.slice(0, 4000);
+      }
+      continue;
+    }
+    if (row?.type === 'PLANNER_RESPONSE') {
+      if (typeof row.model === 'string' && row.model.trim()) latestModel = row.model.trim();
+      const thinking = typeof row.thinking === 'string' ? row.thinking.trim() : '';
+      if (thinking) {
+        entries.push({ kind: 'thinking', role: 'assistant', text: thinking.slice(0, 20000) });
+      }
+      const calls = Array.isArray(row.tool_calls) ? row.tool_calls : [];
+      lastToolEntries = [];
+      for (const call of calls) {
+        const d = agyToolDetail(call);
+        const toolEntry = {
+          kind: 'tool',
+          name: String(call?.name || d.tool || 'tool'),
+          state: row.status === 'DONE' ? 'completed' : 'running',
+          detail: d.detail,
+          label: d.summary || '',
+          tool: d.tool,
+          ...(d.oldText ? { oldText: d.oldText } : {}),
+          ...(d.newText ? { newText: d.newText } : {}),
+          ...(d.diff ? { diff: d.diff } : {}),
+        };
+        entries.push(toolEntry);
+        lastToolEntries.push(toolEntry);
+      }
+      const content = typeof row.content === 'string' ? row.content.trim() : '';
+      if (content) {
+        entries.push({ kind: 'message', role: 'assistant', text: content });
+      }
+    }
+  }
+
+  return {
+    entries: entries.slice(-limit),
+    latestModel,
+    limited: entries.length > limit,
+  };
+}
+
+async function readAgyBrainTranscript(id, sessionOptions) {
+  if (!existsSync(AGY_BRAIN_DIR)) return null;
+  const overview = await getOverview().catch(() => null);
+  const agent = overview?.agents?.find((item) => item.orcaSessionId === id || item.id === id) || null;
+  if (agent && agent.agent !== 'antigravity') return null;
+
+  const rawNeedles = [
+    agent?.terminalHandle || '',
+    extractAgyNeedle(agent?.prompt || ''),
+    extractAgyNeedle(agent?.title || ''),
+  ]
+    .filter((n, idx, arr) => n && arr.indexOf(n) === idx)
+    .map((n) => JSON.stringify(n).slice(1, -1));
+
+  if (!rawNeedles.length) return null;
+
+  const matchScore = (snap) => {
+    let score = 0;
+    for (const n of rawNeedles) {
+      if (snap.userBlob.includes(n)) score += 2;
+    }
+    return score;
+  };
+
+  let matchedPath = null;
+  const cachedPath = agySessionFileCache.get(id);
+  if (cachedPath && existsSync(cachedPath)) {
+    const snap = getAgyLogSnapshot(cachedPath);
+    if (matchScore(snap) > 0) matchedPath = cachedPath;
+  }
+
+  if (!matchedPath) {
+    const candidates = readdirSync(AGY_BRAIN_DIR)
+      .map((convId) => {
+        const full = join(AGY_BRAIN_DIR, convId, '.system_generated', 'logs', 'transcript_full.jsonl');
+        if (existsSync(full)) return full;
+        const compact = join(AGY_BRAIN_DIR, convId, '.system_generated', 'logs', 'transcript.jsonl');
+        return existsSync(compact) ? compact : null;
+      })
+      .filter(Boolean)
+      .map((f) => ({ f, m: statSync(f).mtimeMs }))
+      .sort((a, b) => b.m - a.m)
+      .slice(0, 30);
+
+    let bestScore = 0;
+    for (const { f } of candidates) {
+      try {
+        const snap = getAgyLogSnapshot(f);
+        const score = matchScore(snap);
+        if (score > bestScore) {
+          bestScore = score;
+          matchedPath = f;
+          agySessionFileCache.set(id, f);
+          if (score >= rawNeedles.length * 2) break;
+        }
+      } catch {
+        // skip unreadable candidate
+      }
+    }
+  }
+
+  if (!matchedPath) return null;
+  const parsed = parseAgyBrainFile(matchedPath, 120);
+  const hasRunningTool = parsed.entries.some(
+    (entry) => entry.kind === 'tool' && /running|pending|in[_-]?progress|executing/i.test(String(entry.state || '')),
+  );
+  return {
+    ok: true,
+    orcaSessionId: id,
+    kind: agent?.kind || 'terminal',
+    agent: 'antigravity',
+    source: 'agy-brain',
+    state: hasRunningTool ? 'working' : agent?.state || null,
+    model: sessionOptions?.model || parsed.latestModel || null,
+    effort: sessionOptions?.effort || null,
+    entries: parsed.entries,
+    limited: parsed.limited,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
 function canonicalOrcaJson(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
   if (Array.isArray(value)) return `[${value.map(canonicalOrcaJson).join(',')}]`;
@@ -2308,7 +2471,7 @@ async function readTranscript(sessionId) {
     throw new Error('세션 ID가 올바르지 않습니다.');
   }
   const cached = transcriptCache.get(id);
-  if (cached && Date.now() - cached.at < 250) return cached.data;
+  if (cached && Date.now() - cached.at < 150) return cached.data;
   const inflight = transcriptInflight.get(id);
   if (inflight) return inflight;
 
@@ -2326,9 +2489,19 @@ async function readTranscript(sessionId) {
 
 async function computeReadTranscript(id) {
   const [raw, sessionOptions] = await Promise.all([
-    runOrca(['agent', 'read', `orca_session_id:${id}`, '--limit', '100', '--json'], 30_000),
+    runOrca(['agent', 'read', `orca_session_id:${id}`, '--limit', '100', '--json'], 30_000).catch((err) => {
+      if (/can't read antigravity transcripts/i.test(String(err?.message || err))) {
+        return { __agyUnsupported: true, error: err };
+      }
+      throw err;
+    }),
     readOrcaSessionOptions(id),
   ]);
+  if (raw?.__agyUnsupported) {
+    const brainTranscript = await readAgyBrainTranscript(id, sessionOptions);
+    if (brainTranscript) return brainTranscript;
+    throw raw.error;
+  }
   const data = raw?.result || raw;
   const rawEntries =
     data?.agent === 'antigravity' && Array.isArray(data?.entries)

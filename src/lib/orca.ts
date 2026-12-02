@@ -89,6 +89,7 @@ export type TranscriptEntry = {
   oldText?: string;
   newText?: string;
   diff?: string;
+  output?: string;
 };
 
 export type TranscriptPayload = {

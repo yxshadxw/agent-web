@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type AgyQuota } from '../lib/api';
 
-const REFRESH_MS = 5 * 60_000;
+const REFRESH_MS = 30_000;
 
 export function useAgyQuota(enabled: boolean) {
   const [quota, setQuota] = useState<AgyQuota | null>(null);
@@ -36,8 +36,19 @@ export function useAgyQuota(enabled: boolean) {
     }
 
     void load(false);
-    const timer = window.setInterval(() => void load(false), REFRESH_MS);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load(false);
+    }, REFRESH_MS);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load(false);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
   }, [enabled, load]);
 
   const refresh = useCallback(() => {

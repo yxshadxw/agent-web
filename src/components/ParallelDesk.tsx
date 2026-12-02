@@ -34,6 +34,7 @@ import {
   Minimize2,
   Minus,
   MoreHorizontal,
+  Palette,
   PanelRight,
   Play,
   Pause,
@@ -98,6 +99,7 @@ import { SelectMenu } from './SelectMenu';
 import { useStreamMarkdown, type StreamEffect } from '../lib/streamFx';
 import { smoothScrollToBottom } from '../lib/smoothScroll';
 import { RevealText } from './StreamText';
+import { saveSettings, THEME_OPTIONS, useAppSettings } from '../lib/preferences';
 
 type DeskTab = 'agents' | 'github' | 'instructions' | 'memory' | 'messages';
 type RunMode = 'single' | 'parallel';
@@ -414,6 +416,7 @@ function mergeFreebuffEntries(
 }
 
 export function ParallelDesk({ onClose }: { onClose: () => void }) {
+  const appSettings = useAppSettings();
   const initialDeskState = useRef(readDeskState());
   const [overview, setOverview] = useState<OrcaOverview | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(initialDeskState.current.path);
@@ -429,6 +432,7 @@ export function ParallelDesk({ onClose }: { onClose: () => void }) {
   const [expandedCoords, setExpandedCoords] = useState<Record<string, boolean>>({});
   const [deskInfoOpen, setDeskInfoOpen] = useState(false);
   const [deskAndroidOpen, setDeskAndroidOpen] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
   const [deskInfoTab, setDeskInfoTab] = useState<InfoTab>('info');
   const [deskMenuOpen, setDeskMenuOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
@@ -504,9 +508,14 @@ export function ParallelDesk({ onClose }: { onClose: () => void }) {
     void load().then(() => {
       if (!closed) poll();
     });
+    const onVisible = () => {
+      if (!closed && document.visibilityState === 'visible') void load(false, true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       closed = true;
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [load]);
 
@@ -605,17 +614,23 @@ export function ParallelDesk({ onClose }: { onClose: () => void }) {
     void fetchDiff().then(() => {
       if (alive) pollDiff();
     });
-    void fetch('/codex-api/quota', { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (alive && data && (data.primary || data.secondary || data.plan)) {
-          setDeskCodexQuota(data as CodexQuotaSnapshot);
-        }
-      })
-      .catch(() => undefined);
+    const fetchCodexQuota = () =>
+      void fetch('/codex-api/quota', { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (alive && data && (data.primary || data.secondary || data.plan)) {
+            setDeskCodexQuota(data as CodexQuotaSnapshot);
+          }
+        })
+        .catch(() => undefined);
+    fetchCodexQuota();
+    const codexQuotaTimer = window.setInterval(() => {
+      if (alive && document.visibilityState === 'visible') fetchCodexQuota();
+    }, 30_000);
     return () => {
       alive = false;
       if (timer) window.clearTimeout(timer);
+      window.clearInterval(codexQuotaTimer);
     };
   }, [deskInfoOpen, deskMenuOpen, logAgent?.path, selectedWorktree?.path]);
 
@@ -1277,6 +1292,20 @@ export function ParallelDesk({ onClose }: { onClose: () => void }) {
                     <span>사용량 한도</span>
                   </button>
                   <button
+                    className="menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setDeskMenuOpen(false);
+                      setThemeOpen(true);
+                    }}
+                  >
+                    <span className="menu-ico"><Palette size={16} /></span>
+                    <span>테마</span>
+                    <span className="menu-badge">
+                      {THEME_OPTIONS.find((t) => t.id === appSettings.theme)?.label || '시그니처 오렌지'}
+                    </span>
+                  </button>
+                  <button
                     className="menu-item with-sep"
                     role="menuitem"
                     disabled={!selectedWorktree || openingTerminal}
@@ -1672,6 +1701,54 @@ export function ParallelDesk({ onClose }: { onClose: () => void }) {
       )}
 
       <AndroidModal open={deskAndroidOpen} onClose={() => setDeskAndroidOpen(false)} />
+
+      <Sheet open={themeOpen} onClose={() => setThemeOpen(false)} label="테마 선택">
+        <div className="sheet-content">
+          <div className="sheet-head">
+            <span className="sheet-title">테마 선택</span>
+            <span className="sheet-sub">{THEME_OPTIONS.length}개</span>
+            <button
+              type="button"
+              className="sheet-close"
+              onClick={() => setThemeOpen(false)}
+              aria-label="테마 선택 닫기"
+            >
+              <X size={15} />
+            </button>
+          </div>
+          <div className="settings-theme-grid" role="radiogroup" aria-label="테마 선택">
+            {THEME_OPTIONS.map((item) => {
+              const selected = appSettings.theme === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`settings-theme-card sheet-anim ${selected ? 'selected' : ''}`}
+                  onClick={() => {
+                    saveSettings({ ...appSettings, theme: item.id });
+                    notify(`테마: ${item.label}`);
+                    setThemeOpen(false);
+                  }}
+                >
+                  <span
+                    className="settings-theme-swatch"
+                    style={{ background: item.bg }}
+                    aria-hidden="true"
+                  >
+                    <i style={{ background: item.accent }} />
+                  </span>
+                  <span className="settings-theme-meta">
+                    <strong>{item.label}</strong>
+                    <small>{item.desc}</small>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </Sheet>
     </div>
   );
 }
@@ -2737,9 +2814,14 @@ function MessagesTab({
     void load().then(() => {
       if (!closed) poll();
     });
+    const onVisible = () => {
+      if (!closed && document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       closed = true;
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [load]);
 
@@ -3559,7 +3641,7 @@ function terminalBlocks(lines: string[]): TerminalBlock[] {
   return blocks;
 }
 
-function TerminalBlockContent({ block }: { block: TerminalBlock }) {
+function TerminalBlockContent({ block, live = false }: { block: TerminalBlock; live?: boolean }) {
   if (block.kind === 'table' && block.table) {
     return (
       <div className="desk-term-block table">
@@ -3611,7 +3693,7 @@ function TerminalBlockContent({ block }: { block: TerminalBlock }) {
   }
 
   return (
-    <div className={`desk-term-block ${block.kind}`}>
+    <div className={`desk-term-block ${block.kind} ${live ? 'is-streaming' : ''}`}>
       {block.kind === 'thinking' && (
         <div className="desk-term-block-label">THINKING</div>
       )}
@@ -3755,7 +3837,29 @@ function AgyToolRow({ tool }: { tool: TranscriptEntry }) {
   const label = running ? '실행 중' : failed ? '실패' : '완료';
   const Icon = meta.Icon;
   const detailText = tool.detail || tool.text || '';
-  const summaryText = (tool.detail || tool.label || tool.name || meta.label).split('\n')[0];
+  const summaryText = (tool.label || tool.detail || tool.name || meta.label).split('\n')[0];
+  const hasDiff = Boolean(
+    tool.diff ||
+      hasDiffSignal(detailText) ||
+      (typeof tool.newText === 'string' && tool.newText.length > 0),
+  );
+  const diffCounts = useMemo(() => {
+    if (tool.diff) {
+      let adds = 0;
+      let dels = 0;
+      for (const line of tool.diff.split('\n')) {
+        if (line.startsWith('+') && !line.startsWith('+++')) adds += 1;
+        else if (line.startsWith('-') && !line.startsWith('---')) dels += 1;
+      }
+      if (adds || dels) return { adds, dels };
+    }
+    if (typeof tool.oldText === 'string' || typeof tool.newText === 'string') {
+      const adds = tool.newText ? tool.newText.split('\n').length : 0;
+      const dels = tool.oldText ? tool.oldText.split('\n').length : 0;
+      if (adds || dels) return { adds, dels };
+    }
+    return null;
+  }, [tool.diff, tool.newText, tool.oldText]);
 
   return (
     <div className={`tool real desk-agy-tool ${open || failed ? 'open' : ''} ${failed ? 'failed' : ''}`}>
@@ -3785,13 +3889,25 @@ function AgyToolRow({ tool }: { tool: TranscriptEntry }) {
           <Icon size={14} />
         </span>
         <span className="tool-kind">{meta.kind}</span>
-        <span className="tool-name">{summaryText}</span>
+        <span className="tool-name" title={detailText || summaryText}>{summaryText}</span>
+        {hasDiff && (
+          <span className="desk-freebuff-diff-stat" title="변경 줄 수">
+            {diffCounts ? (
+              <>
+                <b>+{diffCounts.adds}</b>
+                <i>-{diffCounts.dels}</i>
+              </>
+            ) : (
+              <em>DIFF</em>
+            )}
+          </span>
+        )}
         <span className="tool-time">{label}</span>
         <ChevronDown size={14} className={`tool-chev ${open || failed ? 'open' : ''}`} />
       </div>
       {(open || failed) && (
         <div className="tool-detail">
-          {(tool.diff || hasDiffSignal(detailText) || (typeof tool.newText === 'string' && tool.newText.length > 0)) && (
+          {hasDiff && (
             <ToolDiff
               oldText={tool.oldText}
               newText={tool.newText}
@@ -3801,13 +3917,229 @@ function AgyToolRow({ tool }: { tool: TranscriptEntry }) {
           )}
           <div className="tool-detail-label">입력</div>
           <pre className="tool-args">{detailText || `${tool.name || meta.label}\nstate: ${state}`}</pre>
+          {typeof tool.output === 'string' && tool.output.trim() && (
+            <>
+              <div className="tool-detail-label">출력</div>
+              <pre className="tool-args">{tool.output}</pre>
+            </>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function AgyThinking({ texts, busy }: { texts: string[]; busy: boolean }) {
+function AgyToolGroupCard({ tools }: { tools: TranscriptEntry[] }) {
+  const [open, setOpen] = useState(false);
+  const firstMeta = agyToolDisplay(tools[0]?.tool || tools[0]?.name || '');
+  const Icon = firstMeta.Icon;
+  const runningCount = tools.filter((t) => {
+    const s = String(t.state || '').toLowerCase();
+    return s === 'running' || s === 'pending';
+  }).length;
+  const failedCount = tools.filter((t) => {
+    const s = String(t.state || '').toLowerCase();
+    return s === 'failed' || s === 'error';
+  }).length;
+  const failed = failedCount > 0;
+  const preview = tools
+    .slice(0, 3)
+    .map((t) => {
+      const raw = (t.label || t.detail || t.name || firstMeta.label).split('\n')[0].trim();
+      return raw.includes('/') ? raw.split('/').filter(Boolean).pop() || raw : raw;
+    })
+    .join(', ');
+  const summaryText = `${preview}${tools.length > 3 ? ` 외 ${tools.length - 3}개` : ''} (${tools.length}개)`;
+  const label = failedCount ? `실패 ${failedCount}` : runningCount ? '실행 중' : '완료';
+
+  return (
+    <div className={`tool real desk-agy-tool ${open || failed ? 'open' : ''} ${failed ? 'failed' : ''}`}>
+      <div
+        className="tool-main"
+        role="button"
+        tabIndex={0}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setOpen((v) => !v);
+          }
+        }}
+        aria-expanded={open || failed}
+      >
+        <span className={`tool-status ${runningCount ? 'running' : failed ? 'error' : 'done'}`}>
+          {runningCount ? (
+            <Loader2 size={13} className="spin" />
+          ) : failed ? (
+            <X size={13} />
+          ) : (
+            <Check size={13} strokeWidth={3} />
+          )}
+        </span>
+        <span className={`tool-ico kind-${firstMeta.kind}`}>
+          <Icon size={14} />
+        </span>
+        <span className="tool-kind">{firstMeta.kind}</span>
+        <span className="tool-name" title={summaryText}>{summaryText}</span>
+        <span className="tool-time">{label}</span>
+        <ChevronDown size={14} className={`tool-chev ${open || failed ? 'open' : ''}`} />
+      </div>
+      {(open || failed) && (
+        <div className="tool-detail desk-tool-group-detail">
+          <div className="desk-tool-group-list">
+            {tools.map((tool, idx) => (
+              <AgyToolRow key={`grp-tool-${idx}-${tool.name || 'tool'}`} tool={tool} />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function groupConsecutiveTools<T>(items: T[], getKey: (item: T) => string): T[][] {
+  const runs: T[][] = [];
+  for (const item of items) {
+    const key = getKey(item);
+    const last = runs[runs.length - 1];
+    if (last && getKey(last[0]) === key) last.push(item);
+    else runs.push([item]);
+  }
+  return runs;
+}
+
+const FreebuffToolCard = memo(function FreebuffToolCard({
+  entry,
+}: {
+  entry: Extract<FreebuffSessionEntry, { kind: 'tool' }>;
+}) {
+  const commandLines = entry.command.split('\n');
+  const firstLine = freebuffToolHead(entry) || entry.name;
+  const commandLineCount = commandLines.filter((line) => line.trim()).length;
+  const hasDiffData =
+    typeof entry.additions === 'number' ||
+    typeof entry.deletions === 'number' ||
+    Boolean(entry.diff) ||
+    typeof entry.oldText === 'string' ||
+    typeof entry.newText === 'string';
+  return (
+    <details className={`desk-tool-card desk-freebuff-tool ${entry.error ? 'has-error' : ''}`}>
+      <summary>
+        <span className={`desk-tool-check ${entry.error ? 'failed' : entry.running ? 'running' : ''}`}>
+          {entry.error ? (
+            <AlertTriangle size={13} />
+          ) : entry.running ? (
+            <Loader2 size={13} className="spin" />
+          ) : (
+            <Check size={13} />
+          )}
+        </span>
+        <span className="desk-tool-terminal">
+          <Terminal size={13} />
+        </span>
+        <strong>{freebuffToolLabel(entry.name)}</strong>
+        <code title={entry.command}>{firstLine}</code>
+        {hasDiffData && (
+          <span className="desk-freebuff-diff-stat" title="변경 줄 수">
+            {typeof entry.additions === 'number' || typeof entry.deletions === 'number' ? (
+              <>
+                <b>+{entry.additions ?? 0}</b>
+                <i>-{entry.deletions ?? 0}</i>
+              </>
+            ) : (
+              <em>DIFF</em>
+            )}
+          </span>
+        )}
+        {entry.error ? (
+          <small className="is-error">실패</small>
+        ) : entry.running ? (
+          <small>실행 중</small>
+        ) : null}
+        <ChevronDown size={12} className="desk-tool-chev" />
+      </summary>
+      <div className="desk-freebuff-tool-detail">
+        <span className="desk-freebuff-tool-label">COMMAND · {commandLineCount}줄</span>
+        <pre>{entry.command || entry.name}</pre>
+        {(entry.diff || typeof entry.oldText === 'string' || typeof entry.newText === 'string') && (
+          <ToolDiff
+            oldText={entry.oldText}
+            newText={entry.newText}
+            rawDiff={entry.diff}
+            fileName={entry.file || firstLine}
+          />
+        )}
+        {entry.output ? (
+          <>
+            <span className="desk-freebuff-tool-label">{entry.error ? 'ERROR' : 'OUTPUT'}</span>
+            <pre className={`desk-freebuff-tool-output ${entry.error ? 'is-error' : ''}`}>
+              {entry.output}
+            </pre>
+          </>
+        ) : entry.error ? (
+          <>
+            <span className="desk-freebuff-tool-label">ERROR</span>
+            <pre className="desk-freebuff-tool-output is-error">명령이 실패했어요.</pre>
+          </>
+        ) : null}
+      </div>
+    </details>
+  );
+});
+
+function FreebuffToolGroupCard({
+  tools,
+}: {
+  tools: Extract<FreebuffSessionEntry, { kind: 'tool' }>[];
+}) {
+  const label = freebuffToolLabel(tools[0]?.name || 'tool');
+  const runningCount = tools.filter((t) => t.running).length;
+  const failedCount = tools.filter((t) => t.error).length;
+  const preview = tools
+    .slice(0, 3)
+    .map((t) => {
+      const raw = (freebuffToolHead(t) || t.name).trim();
+      return raw.includes('/') ? raw.split('/').filter(Boolean).pop() || raw : raw;
+    })
+    .join(', ');
+
+  return (
+    <details
+      className={`desk-tool-card desk-freebuff-tool desk-tool-group ${failedCount ? 'has-error' : ''}`}
+      open={failedCount > 0 || undefined}
+    >
+      <summary>
+        <span className={`desk-tool-check ${failedCount ? 'failed' : runningCount ? 'running' : ''}`}>
+          {failedCount ? (
+            <AlertTriangle size={13} />
+          ) : runningCount ? (
+            <Loader2 size={13} className="spin" />
+          ) : (
+            <Check size={13} />
+          )}
+        </span>
+        <span className="desk-tool-terminal">
+          <Terminal size={13} />
+        </span>
+        <strong>{label} · {tools.length}개</strong>
+        <code title={preview}>{preview}{tools.length > 3 ? ` 외 ${tools.length - 3}개` : ''}</code>
+        {failedCount ? (
+          <small className="is-error">실패 {failedCount}</small>
+        ) : runningCount ? (
+          <small>실행 중</small>
+        ) : null}
+        <ChevronDown size={12} className="desk-tool-chev" />
+      </summary>
+      <div className="desk-tool-group-list">
+        {tools.map((entry, idx) => (
+          <FreebuffToolCard key={entry.id || `fb-grp-${idx}`} entry={entry} />
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function AgyThinking({ texts, busy, streaming }: { texts: string[]; busy: boolean; streaming?: boolean }) {
   const [open, setOpen] = useState(true);
   const wasLive = useRef(busy);
   const text = texts.join('\n\n');
@@ -3832,8 +4164,8 @@ function AgyThinking({ texts, busy }: { texts: string[]; busy: boolean }) {
         {busy && <span className="thinking-live" />}
         <small>{text.length.toLocaleString('ko-KR')}자</small>
       </summary>
-      <div className="desk-freebuff-think-body reasoning-body">
-        <RevealText text={text} active={busy} className="desk-transcript-md" />
+      <div className={`desk-freebuff-think-body reasoning-body ${busy || streaming ? 'is-streaming' : ''}`}>
+        <RevealText text={text} active={busy || Boolean(streaming)} className="desk-transcript-md" />
       </div>
     </details>
   );
@@ -3842,6 +4174,7 @@ function AgyThinking({ texts, busy }: { texts: string[]; busy: boolean }) {
 function AgyChatThread({
   entries,
   busy,
+  streaming = false,
   copied,
   modelLabel,
   effortLabel,
@@ -3850,6 +4183,7 @@ function AgyChatThread({
 }: {
   entries: TranscriptEntry[];
   busy: boolean;
+  streaming?: boolean;
   copied: boolean;
   modelLabel?: string;
   effortLabel?: string;
@@ -3908,29 +4242,43 @@ function AgyChatThread({
           );
         }
         if (group.kind === 'thinking') {
+          const isLastThinking = index === lastThinkingIndex && lastThinkingIndex > lastUserIndex;
           return (
             <AgyThinking
               key={`thinking-${index}`}
               texts={group.texts}
               busy={busy && index === liveThinkingIndex}
+              streaming={streaming && isLastThinking}
             />
           );
         }
         if (group.kind === 'tools') {
+          const runs = groupConsecutiveTools(group.tools, (t) => agyToolDisplay(t.tool || t.name || '').kind);
           return (
             <div className="tools desk-agy-tools" key={`tools-${index}`}>
-              {group.tools.map((tool, toolIndex) => (
-                <AgyToolRow key={`tool-${index}-${toolIndex}-${tool.name || 'tool'}`} tool={tool} />
-              ))}
+              {runs.map((run, runIndex) =>
+                run.length > 1 ? (
+                  <AgyToolGroupCard key={`tool-grp-${index}-${runIndex}`} tools={run} />
+                ) : (
+                  <AgyToolRow
+                    key={`tool-${index}-${runIndex}-${run[0].name || 'tool'}`}
+                    tool={run[0]}
+                  />
+                ),
+              )}
             </div>
           );
         }
+        const live = (busy || streaming) && index === groups.length - 1;
         return (
-          <div className="assistant-text desk-agy-answer" key={`assistant-${index}`}>
+          <div
+            className={`assistant-text desk-agy-answer ${live ? 'is-streaming' : ''}`}
+            key={`assistant-${index}`}
+          >
             <SmoothTranscriptMarkdown
               text={group.text}
               className="desk-agy-md"
-              active={busy && index === groups.length - 1}
+              active={live}
             />
           </div>
         );
@@ -4205,6 +4553,7 @@ function LogDrawer({
   );
   const [freebuffSession, setFreebuffSession] = useState<FreebuffSessionPayload | null>(null);
   const [freebuffHot, setFreebuffHot] = useState(false);
+  const [transcriptHot, setTranscriptHot] = useState(false);
   const [attachment, setAttachment] = useState<{ path: string; name: string; size: number } | null>(null);
   const [attaching, setAttaching] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -4268,6 +4617,22 @@ function LogDrawer({
     /^Freebuff\b/i.test(agent.title) ||
     /^Freebuff\b/i.test(agent.terminalTitle || '');
 
+  const transcriptSignature = useMemo(() => {
+    const entries = transcript?.entries;
+    if (!entries?.length) return '';
+    const last = entries[entries.length - 1];
+    return `${entries.length}:${last?.kind ?? ''}:${typeof last?.text === 'string' ? last.text.length : 0}`;
+  }, [transcript]);
+
+  useEffect(() => {
+    if (!transcriptSignature) {
+      setTranscriptHot(false);
+      return;
+    }
+    setTranscriptHot(true);
+    const timer = window.setTimeout(() => setTranscriptHot(false), 4_000);
+    return () => window.clearTimeout(timer);
+  }, [transcriptSignature]);
   useEffect(() => {
     // A step is flushed to disk whole. Keep the last block live briefly after
     // the update so it still types in even when `working` flips to idle in the
@@ -4296,16 +4661,27 @@ function LogDrawer({
   useEffect(() => {
     if (!isCodex && !isClaude) return;
     let alive = true;
-    void fetch('/codex-api/quota', { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (alive && data && (data.primary || data.secondary || data.plan)) {
-          setCodexDrawerQuota(data as CodexQuotaSnapshot);
-        }
-      })
-      .catch(() => undefined);
+    const fetchCodex = () =>
+      void fetch('/codex-api/quota', { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (alive && data && (data.primary || data.secondary || data.plan)) {
+            setCodexDrawerQuota(data as CodexQuotaSnapshot);
+          }
+        })
+        .catch(() => undefined);
+    fetchCodex();
+    const timer = window.setInterval(() => {
+      if (alive && document.visibilityState === 'visible') fetchCodex();
+    }, 30_000);
+    const onVisible = () => {
+      if (alive && document.visibilityState === 'visible') fetchCodex();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       alive = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [isCodex, isClaude]);
   const displayMeta = isOpenCode
@@ -4739,7 +5115,47 @@ function LogDrawer({
         })
         .slice(-4);
     }
-    if (isAgyChat) {
+
+    const tailRuns: BackgroundRunItem[] = [];
+    if (isAgy && snapshot?.tail?.length) {
+      const seen = new Set<string>();
+      for (const rawLine of snapshot.tail) {
+        const line = rawLine.trim();
+        const m = line.match(
+          /^[●○✓✗×•▸▹]?\s*\[(\d{2}:\d{2}:\d{2})\]\s+(.+?)\s+(running|done|completed|failed|stopped|error)\s*$/i,
+        );
+        if (!m) continue;
+        const startedAt = m[1];
+        const cmd = m[2].trim();
+        const rawStatus = m[3].toLowerCase();
+        const id = `agy-bg-${startedAt}-${cmd.slice(0, 24)}`;
+        if (seen.has(id) || dismissedDeskRuns.has(id)) continue;
+        seen.add(id);
+        const prefix = cmd.replace(/\.{3}$|…$/, '').trim();
+        const matchedTool = prefix
+          ? [...agyEntries].reverse().find(
+              (e) =>
+                e.kind === 'tool' &&
+                typeof e.detail === 'string' &&
+                e.detail.startsWith(prefix.slice(0, 18)),
+            )
+          : undefined;
+        tailRuns.push({
+          id,
+          label: cmd.slice(0, 34),
+          detail: matchedTool?.detail || cmd,
+          status:
+            rawStatus === 'running'
+              ? 'running'
+              : rawStatus === 'failed' || rawStatus === 'stopped' || rawStatus === 'error'
+                ? 'stopped'
+                : 'done',
+          duration: startedAt,
+        });
+      }
+    }
+
+    if (isAgy || isCodex || isClaude) {
       let lastUserIdx = -1;
       for (let i = agyEntries.length - 1; i >= 0; i -= 1) {
         const item = agyEntries[i];
@@ -4749,27 +5165,38 @@ function LogDrawer({
         }
       }
       const turn = lastUserIdx >= 0 ? agyEntries.slice(lastUserIdx + 1) : agyEntries;
-      return turn
+      const toolRuns = turn
         .flatMap((entry, index): BackgroundRunItem[] => {
           if (entry.kind !== 'tool') return [];
-          const isBg = entry.state === 'running' || /bash|shell|bg_run|command|exec|run/i.test(entry.tool || entry.name || '');
-          if (!isBg) return [];
+          const st = String(entry.state || 'completed').toLowerCase();
+          if (st !== 'running' && st !== 'pending') return [];
           const id = `${entry.name || entry.tool || 'tool'}-${index}`;
           if (dismissedDeskRuns.has(id)) return [];
-          const st = String(entry.state || 'completed').toLowerCase();
+          const detailText = entry.detail || entry.text || '';
+          if (
+            tailRuns.some(
+              (tr) =>
+                tr.detail === detailText ||
+                (tr.label && detailText.startsWith(tr.label.replace(/\.{3}$|…$/, '').slice(0, 16))),
+            )
+          ) {
+            return [];
+          }
           return [
             {
               id,
               label: (entry.label || entry.name || entry.tool || '도구').slice(0, 34),
-              detail: entry.detail || entry.text || '',
-              status: st === 'running' || st === 'pending' ? 'running' : st === 'failed' || st === 'error' ? 'stopped' : 'done',
+              detail: detailText,
+              output: entry.output,
+              status: 'running',
             },
           ];
         })
         .slice(-4);
+      return [...toolRuns, ...tailRuns].slice(-4);
     }
-    return [];
-  }, [agyEntries, dismissedDeskRuns, freebuffSessionEntries, isAgyChat, isFreebuff]);
+    return tailRuns.slice(-4);
+  }, [agyEntries, dismissedDeskRuns, freebuffSessionEntries, isAgy, isClaude, isCodex, isFreebuff, snapshot]);
 
   const handoffBrief = useMemo(
     () =>
@@ -5110,61 +5537,76 @@ function LogDrawer({
     };
   }, [isFreebuff, isOpenCode, isThinking, load, loadFreebuffSession]);
 
+  const isThinkingRef = useRef(isThinking);
+  isThinkingRef.current = isThinking;
+
   /* keep the transcript fresh even when the terminal read is slow */
   useEffect(() => {
     if (!agent.orcaSessionId) return;
     const expectedSessionId = agent.orcaSessionId;
     let closed = false;
     let timer = 0;
+    const fetchTranscript = async () => {
+      if (closed) return;
+      try {
+        const next = await orcaApi.transcript(expectedSessionId);
+        if (closed) return;
+        if (next.orcaSessionId && next.orcaSessionId !== expectedSessionId) return;
+        setTranscript((current) => {
+          if (!current) return next;
+          if (
+            current.entries.length > 0 &&
+            (!next.entries || next.entries.length === 0)
+          ) {
+            return current;
+          }
+          if (
+            current.state === next.state &&
+            current.model === next.model &&
+            current.effort === next.effort &&
+            current.entries.length === next.entries.length
+          ) {
+            const lastCur = current.entries[current.entries.length - 1];
+            const lastNext = next.entries[next.entries.length - 1];
+            if (
+              lastCur?.kind === lastNext?.kind &&
+              lastCur?.text === lastNext?.text &&
+              lastCur?.state === lastNext?.state &&
+              lastCur?.detail === lastNext?.detail
+            ) {
+              return current;
+            }
+          }
+          return next;
+        });
+      } catch {
+        // ignore transient transcript poll errors
+      }
+    };
     const pollTranscript = () => {
       if (closed) return;
+      const delay = isThinkingRef.current ? 160 : 280;
       timer = window.setTimeout(() => {
         void (async () => {
           if (closed) return;
           if (document.visibilityState === 'visible') {
-            try {
-              const next = await orcaApi.transcript(expectedSessionId);
-              if (closed) return;
-              if (next.orcaSessionId && next.orcaSessionId !== expectedSessionId) return;
-              setTranscript((current) => {
-                if (!current) return next;
-                if (
-                  current.entries.length > 0 &&
-                  (!next.entries || next.entries.length === 0)
-                ) {
-                  return current;
-                }
-                if (
-                  current.state === next.state &&
-                  current.model === next.model &&
-                  current.effort === next.effort &&
-                  current.entries.length === next.entries.length
-                ) {
-                  const lastCur = current.entries[current.entries.length - 1];
-                  const lastNext = next.entries[next.entries.length - 1];
-                  if (
-                    lastCur?.kind === lastNext?.kind &&
-                    lastCur?.text === lastNext?.text &&
-                    lastCur?.state === lastNext?.state &&
-                    lastCur?.detail === lastNext?.detail
-                  ) {
-                    return current;
-                  }
-                }
-                return next;
-              });
-            } catch {
-              // ignore transient transcript poll errors
-            }
+            await fetchTranscript();
           }
           pollTranscript();
         })();
-      }, 350);
+      }, delay);
     };
     pollTranscript();
+    const onVisible = () => {
+      if (!closed && document.visibilityState === 'visible') {
+        void fetchTranscript();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       closed = true;
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [agent.orcaSessionId]);
 
@@ -6108,6 +6550,7 @@ function LogDrawer({
               <AgyChatThread
                 entries={visibleAgyEntries}
                 busy={isThinking}
+                streaming={isThinking || transcriptHot}
                 copied={copied}
                 modelLabel={agyModelLabel}
                 effortLabel={agyEffortLabel}
@@ -6188,93 +6631,32 @@ function LogDrawer({
                           />
                         );
                       }
-                      const commandLines = entry.command.split('\n');
-                      const firstLine = freebuffToolHead(entry) || entry.name;
-                      const commandLineCount = commandLines.filter((line) => line.trim()).length;
-                      const hasDiffData =
-                        typeof entry.additions === 'number' ||
-                        typeof entry.deletions === 'number' ||
-                        Boolean(entry.diff) ||
-                        typeof entry.oldText === 'string' ||
-                        typeof entry.newText === 'string';
-                      return (
-                        <details
-                          className={`desk-tool-card desk-freebuff-tool ${entry.error ? 'has-error' : ''}`}
+                      const label = freebuffToolLabel(entry.name);
+                      const prevEntry = relativeIndex > 0 ? renderedFreebuffEntries[relativeIndex - 1] : null;
+                      if (
+                        prevEntry?.kind === 'tool' &&
+                        freebuffToolLabel(prevEntry.name) === label
+                      ) {
+                        return null;
+                      }
+                      const groupTools: Extract<FreebuffSessionEntry, { kind: 'tool' }>[] = [entry];
+                      for (let k = relativeIndex + 1; k < renderedFreebuffEntries.length; k += 1) {
+                        const nextEntry = renderedFreebuffEntries[k];
+                        if (nextEntry.kind !== 'tool' || freebuffToolLabel(nextEntry.name) !== label) {
+                          break;
+                        }
+                        groupTools.push(nextEntry);
+                      }
+                      return groupTools.length > 1 ? (
+                        <FreebuffToolGroupCard
                           key={freebuffEntryKey(entry, index)}
-                        >
-                          <summary>
-                            <span
-                              className={`desk-tool-check ${entry.error ? 'failed' : entry.running ? 'running' : ''}`}
-                            >
-                              {entry.error ? (
-                                <AlertTriangle size={13} />
-                              ) : entry.running ? (
-                                <Loader2 size={13} className="spin" />
-                              ) : (
-                                <Check size={13} />
-                              )}
-                            </span>
-                            <span className="desk-tool-terminal">
-                              <Terminal size={13} />
-                            </span>
-                            <strong>{freebuffToolLabel(entry.name)}</strong>
-                            <code title={entry.command}>{firstLine}</code>
-                            {hasDiffData && (
-                              <span className="desk-freebuff-diff-stat" title="변경 줄 수">
-                                {typeof entry.additions === 'number' ||
-                                typeof entry.deletions === 'number' ? (
-                                  <>
-                                    <b>+{entry.additions ?? 0}</b>
-                                    <i>-{entry.deletions ?? 0}</i>
-                                  </>
-                                ) : (
-                                  <em>DIFF</em>
-                                )}
-                              </span>
-                            )}
-                            {entry.error ? (
-                              <small className="is-error">실패</small>
-                            ) : entry.running ? (
-                              <small>실행 중</small>
-                            ) : null}
-                            <ChevronDown size={12} className="desk-tool-chev" />
-                          </summary>
-                          <div className="desk-freebuff-tool-detail">
-                            <span className="desk-freebuff-tool-label">
-                              COMMAND · {commandLineCount}줄
-                            </span>
-                            <pre>{entry.command || entry.name}</pre>
-                            {(entry.diff ||
-                              typeof entry.oldText === 'string' ||
-                              typeof entry.newText === 'string') && (
-                              <ToolDiff
-                                oldText={entry.oldText}
-                                newText={entry.newText}
-                                rawDiff={entry.diff}
-                                fileName={entry.file || firstLine}
-                              />
-                            )}
-                            {entry.output ? (
-                              <>
-                                <span className="desk-freebuff-tool-label">
-                                  {entry.error ? 'ERROR' : 'OUTPUT'}
-                                </span>
-                                <pre
-                                  className={`desk-freebuff-tool-output ${entry.error ? 'is-error' : ''}`}
-                                >
-                                  {entry.output}
-                                </pre>
-                              </>
-                            ) : entry.error ? (
-                              <>
-                                <span className="desk-freebuff-tool-label">ERROR</span>
-                                <pre className="desk-freebuff-tool-output is-error">
-                                  명령이 실패했어요.
-                                </pre>
-                              </>
-                            ) : null}
-                          </div>
-                        </details>
+                          tools={groupTools}
+                        />
+                      ) : (
+                        <FreebuffToolCard
+                          key={freebuffEntryKey(entry, index)}
+                          entry={entry}
+                        />
                       );
                     })}
                     {logNeedle && visibleFreebuffEntries.length === 0 && (
@@ -6298,7 +6680,7 @@ function LogDrawer({
                     ))}
                   </div>
                 ) : freebuffFlow.length ? (
-                  freebuffFlow.map((item) =>
+                  freebuffFlow.map((item, index) =>
                     item.kind === 'message' ? (
                       <article className="desk-freebuff-msg" key={item.key}>
                         <p>{item.message.text}</p>
@@ -6313,7 +6695,11 @@ function LogDrawer({
                         </div>
                       </article>
                     ) : (
-                      <TerminalBlockContent key={item.key} block={item.block} />
+                      <TerminalBlockContent
+                        key={item.key}
+                        block={item.block}
+                        live={isThinking && index === freebuffFlow.length - 1}
+                      />
                     ),
                   )
                 ) : isFreebuff ? (
@@ -6849,10 +7235,10 @@ function LogDrawer({
                 />
               </>
             )}
-            <div className={`desk-freebuff-compose-shell ${(agyPickerOpen || agyUsageOpen) && (canPickModel || isAgyChat || isCodex || isClaude) ? 'is-expanded' : ''}`}>
+            <div className={`desk-freebuff-compose-shell ${(agyPickerOpen || agyUsageOpen) && (canPickModel || isAgy || isCodex || isClaude) ? 'is-expanded' : ''}`}>
             <div
-              className={`desk-inline-expand ${agyUsageOpen && (isAgyChat || isCodex || isClaude) ? 'open' : ''}`}
-              aria-hidden={!(agyUsageOpen && (isAgyChat || isCodex || isClaude))}
+              className={`desk-inline-expand ${agyUsageOpen && (isAgy || isCodex || isClaude) ? 'open' : ''}`}
+              aria-hidden={!(agyUsageOpen && (isAgy || isCodex || isClaude))}
             >
               <div className="desk-inline-expand-inner">
                 <div className="inline-panel desk-freebuff-inline-panel desk-agy-usage-panel" role="region" aria-label="사용량 한도">
@@ -7095,13 +7481,13 @@ function LogDrawer({
                 type="button"
                 className={`tb-item timer ${agyUsageOpen ? 'is-open' : ''}`}
                 onClick={() => {
-                  if (!isAgyChat && !isCodex && !isClaude) return;
+                  if (!isAgy && !isCodex && !isClaude) return;
                   setAgyPickerOpen(false);
                   setAgyUsageOpen((open) => !open);
                 }}
                 aria-expanded={agyUsageOpen}
                 title={
-                  isAgyChat
+                  isAgy
                     ? `${agyModelLabel} · ${agyUsageText}${agyTimeLabel ? ` · ${agyTimeLabel} 후 리셋` : ''}`
                     : `${displayMeta.label} 사용량 보기`
                 }
@@ -7115,20 +7501,25 @@ function LogDrawer({
                     if (!wins.length) return null;
                     return Math.max(0, Math.min(...wins.map((w) => Math.round(100 - w.usedPercent))));
                   })();
-                  const ringPct = isAgyChat ? agyRemainingPct : codexMinPct ?? 0;
-                  const ringLabel = isAgyChat
+                  const ringPct = isAgy ? agyRemainingPct : codexMinPct ?? 0;
+                  const ringLabel = isAgy
                     ? agyRemainingLabel
                     : codexMinPct !== null
                       ? `${codexMinPct}%`
                       : isChat
                         ? '채팅'
                         : '실시간';
+                  const missingQuota = isAgy
+                    ? agyRemainingLabel === '—'
+                    : codexMinPct === null;
                   return (
                     <>
                       <span
-                        className="timer-ring"
+                        className={`timer-ring ${missingQuota ? 'is-missing' : ''}`}
                         style={{
-                          background: `conic-gradient(#e08a4c 0 ${ringPct}%, #2a211b ${ringPct}% 360deg)`,
+                          background: missingQuota
+                            ? 'conic-gradient(#7c4035 0 100%, #2a211e 100%)'
+                            : `conic-gradient(#e08a4c 0 ${ringPct}%, #2a211b ${ringPct}% 360deg)`,
                         }}
                       />
                       <span>{ringLabel}</span>

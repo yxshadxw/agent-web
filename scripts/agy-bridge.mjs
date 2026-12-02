@@ -674,7 +674,7 @@ function tokenInfo(usage) {
   };
 }
 
-const QUOTA_CACHE_MS = 60_000;
+const QUOTA_CACHE_MS = 15_000;
 
 function quotaGroupModels(description) {
   const match = String(description || '').match(/Models within this group:\s*([\s\S]+)/i);
