@@ -8,12 +8,15 @@ import {
 } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
   Clock3,
   Cpu,
   Gauge,
   Loader2,
   MemoryStick,
+  Network,
   Pause,
   Play,
   RefreshCw,
@@ -31,6 +34,8 @@ type HistoryPoint = {
   cpu: number;
   mem: number;
   load: number;
+  rx: number;
+  tx: number;
 };
 
 const SORTS: { id: SortKey; label: string }[] = [
@@ -73,6 +78,19 @@ function formatUsage(usage: number) {
   return `${usage >= 10 ? usage.toFixed(0) : usage.toFixed(1)}%`;
 }
 
+function formatRate(bytesPerSec: number) {
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
+function niceMax(value: number) {
+  const safe = Math.max(1, value);
+  const magnitude = 10 ** Math.floor(Math.log10(safe));
+  for (const factor of [1, 2, 5, 10]) {
+    if (safe <= magnitude * factor) return magnitude * factor;
+  }
+  return safe;
+}
+
 export function MachineTab() {
   const [snapshot, setSnapshot] = useState<MachineSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +120,8 @@ export function MachineTab() {
             cpu: next.cpu,
             mem: next.memory.percent,
             load: next.load[0] || 0,
+            rx: next.network?.rxPerSec || 0,
+            tx: next.network?.txPerSec || 0,
           },
         ].slice(-90);
       });
@@ -158,6 +178,10 @@ export function MachineTab() {
 
   const memory = snapshot?.memory;
   const swap = snapshot?.swap;
+  const network = snapshot?.network;
+  const fetchedAt = snapshot
+    ? new Date(snapshot.fetchedAt).toLocaleTimeString('ko-KR', { hour12: false })
+    : '';
   const loadAvg = snapshot?.load || [0, 0, 0];
   const memUsedPct = memory?.percent ?? 0;
   const cachePct = memory
@@ -212,7 +236,10 @@ export function MachineTab() {
           </div>
         </div>
         <div className="machine-actions">
-          <span className="machine-sync">{paused ? '일시정지됨' : '2초마다 갱신'}</span>
+          <span className={`machine-sync ${paused ? 'paused' : 'live'}`}>
+            <i />
+            {paused ? '일시정지됨' : `${fetchedAt} 갱신`}
+          </span>
           <button
             type="button"
             className={`machine-icon-btn ${paused ? 'live' : ''}`}
@@ -262,6 +289,19 @@ export function MachineTab() {
             <strong>{formatBytes(memory?.used || 0)}</strong>
             <em>
               / {formatBytes(memory?.total || 0)} · {formatUsage(memUsedPct)}
+            </em>
+          </div>
+        </article>
+        <article className="machine-stat net">
+          <span className="machine-stat-ico">
+            <Network size={16} />
+          </span>
+          <div>
+            <small>NET</small>
+            <strong>↓ {formatRate(network?.rxPerSec || 0)}</strong>
+            <em>
+              ↑ {formatRate(network?.txPerSec || 0)} · 연결{' '}
+              {network?.connections.established ?? 0}
             </em>
           </div>
         </article>
@@ -320,6 +360,7 @@ export function MachineTab() {
           max={Math.max(1, snapshot.cores.length)}
           unit=""
         />
+        <NetworkChart points={history} />
       </div>
 
       <section className="machine-card" aria-label="코어별 CPU 사용률">
@@ -408,6 +449,50 @@ export function MachineTab() {
         </section>
       </div>
 
+      <section className="machine-card machine-net" aria-label="네트워크">
+        <header>
+          <h3>
+            <Network size={14} /> 네트워크
+          </h3>
+          <span>
+            {network?.defaultInterface ? `${network.defaultInterface} 경유` : '기본 인터페이스 없음'}
+            {network?.gateway ? ` · gw ${network.gateway}` : ''}
+            {` · 연결 ${network?.connections.established ?? 0}/${network?.connections.listening ?? 0}`}
+          </span>
+        </header>
+        <div className="machine-ifaces">
+          {(network?.interfaces || []).map((iface) => (
+            <article className="machine-iface" key={iface.name}>
+              <div className="machine-iface-top">
+                <i className={`machine-iface-state ${iface.state}`} />
+                <strong>{iface.name}</strong>
+                {iface.name === network?.defaultInterface && <em className="tag">default</em>}
+                {iface.speedMbps ? <span>{iface.speedMbps} Mbps</span> : null}
+              </div>
+              <code title={iface.addresses.join(', ')}>{iface.address || '주소 없음'}</code>
+              <div className="machine-iface-rates">
+                <span className="rx">
+                  <ArrowDown size={10} /> {formatRate(iface.rxPerSec)}
+                </span>
+                <span className="tx">
+                  <ArrowUp size={10} /> {formatRate(iface.txPerSec)}
+                </span>
+              </div>
+              <div className="machine-iface-total">
+                <span>RX {formatBytes(iface.rx)}</span>
+                <span>TX {formatBytes(iface.tx)}</span>
+                {iface.rxErrors + iface.txErrors > 0 && (
+                  <span className="err">ERR {iface.rxErrors + iface.txErrors}</span>
+                )}
+              </div>
+            </article>
+          ))}
+          {!network?.interfaces?.length && (
+            <p className="machine-empty">표시할 네트워크 인터페이스가 없어요.</p>
+          )}
+        </div>
+      </section>
+
       <section className="machine-card machine-procs" aria-label="프로세스 목록">
         <header>
           <h3>
@@ -490,6 +575,75 @@ type MachineChartProps = {
   max: number;
   unit: '%' | '';
 };
+
+function NetworkChart({ points }: { points: HistoryPoint[] }) {
+  const width = 960;
+  const height = 118;
+  const padding = 8;
+  const series =
+    points.length > 1
+      ? points
+      : [
+          { at: '', cpu: 0, mem: 0, load: 0, rx: 0, tx: 0 },
+          { at: '', cpu: 0, mem: 0, load: 0, rx: 0, tx: 0 },
+        ];
+  const peak = Math.max(...series.map((point) => Math.max(point.rx, point.tx)));
+  const max = niceMax(Math.max(1024, peak));
+  const step = width / Math.max(1, series.length - 1);
+  const y = (raw: number) =>
+    height - padding - (Math.min(max, Math.max(0, raw)) / max) * (height - padding * 2);
+  const line = (key: 'rx' | 'tx') =>
+    series.map((point, index) => `${(index * step).toFixed(1)},${y(point[key]).toFixed(1)}`);
+  const rxPoints = line('rx');
+  const txPoints = line('tx');
+  const rxArea = `M${rxPoints.join(' L')} L${width},${height} L0,${height} Z`;
+  const last = series[series.length - 1];
+  const avgRx = series.reduce((sum, point) => sum + point.rx, 0) / series.length;
+  const avgTx = series.reduce((sum, point) => sum + point.tx, 0) / series.length;
+
+  return (
+    <article className="machine-chart net" aria-label="네트워크 처리량">
+      <header>
+        <h3>
+          <Network size={13} /> 네트워크 처리량
+        </h3>
+        <strong>
+          ↓ {formatRate(last.rx)} <span>↑ {formatRate(last.tx)}</span>
+        </strong>
+      </header>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="none"
+        role="img"
+        aria-label="네트워크 수신량과 송신량 그래프"
+      >
+        <defs>
+          <linearGradient id="machine-chart-net" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" className="stop-top" />
+            <stop offset="100%" className="stop-bottom" />
+          </linearGradient>
+        </defs>
+        <g className="chart-grid">
+          <line x1="0" y1="24" x2={width} y2="24" />
+          <line x1="0" y1={height / 2} x2={width} y2={height / 2} />
+          <line x1="0" y1={height - 24} x2={width} y2={height - 24} />
+        </g>
+        <path d={rxArea} fill="url(#machine-chart-net)" className="chart-fill" />
+        <path d={`M${rxPoints.join(' L')}`} className="net-line rx" />
+        <path d={`M${txPoints.join(' L')}`} className="net-line tx" />
+        <circle cx={width} cy={y(last.rx)} r="2.5" className="net-dot rx" />
+        <circle cx={width} cy={y(last.tx)} r="2.5" className="net-dot tx" />
+      </svg>
+      <footer>
+        <span className="net-legend">
+          <i className="rx" /> 평균 수신 {formatRate(avgRx)}
+          <i className="tx" /> 평균 송신 {formatRate(avgTx)}
+        </span>
+        <span>peak {formatRate(peak)} · 3분</span>
+      </footer>
+    </article>
+  );
+}
 
 function MachineChart({ tone, icon, title, value, hint, data, max, unit }: MachineChartProps) {
   const width = 320;

@@ -16,6 +16,7 @@ import {
   homedir,
   hostname,
   loadavg as osLoadavg,
+  networkInterfaces as osNetworkInterfaces,
   tmpdir,
   totalmem as osTotalmem,
   uptime as osUptime,
@@ -3361,6 +3362,165 @@ async function readProcessList(limit = 80) {
   }
 }
 
+const NET_SAMPLE_WINDOW_MS = 15_000;
+let netSample = null;
+
+function readNetCounters() {
+  const counters = [];
+  try {
+    for (const line of readFileSync('/proc/net/dev', 'utf8').split('\n')) {
+      const match = /^\s*([^:]+):\s*(.+)$/.exec(line);
+      if (!match) continue;
+      const name = match[1].trim();
+      if (!name || name === 'lo') continue;
+      const values = match[2]
+        .trim()
+        .split(/\s+/)
+        .map((value) => Number(value) || 0);
+      counters.push({
+        name,
+        rx: values[0] || 0,
+        rxPackets: values[1] || 0,
+        rxErrors: values[2] || 0,
+        tx: values[8] || 0,
+        txPackets: values[9] || 0,
+        txErrors: values[10] || 0,
+      });
+    }
+  } catch {
+    // Non-Linux hosts fall back to address-only interfaces below.
+  }
+  return counters;
+}
+
+function readNetMeta(name) {
+  const read = (suffix) => {
+    try {
+      return readFileSync(join('/sys/class/net', name, suffix), 'utf8').trim();
+    } catch {
+      return '';
+    }
+  };
+  const speed = Number(read('speed'));
+  const mtu = Number(read('mtu'));
+  return {
+    state: read('operstate') || 'unknown',
+    speedMbps: Number.isFinite(speed) && speed > 0 ? speed : null,
+    mtu: Number.isFinite(mtu) && mtu > 0 ? mtu : null,
+  };
+}
+
+function readDefaultRoute() {
+  try {
+    for (const line of readFileSync('/proc/net/route', 'utf8').split('\n').slice(1)) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 8) continue;
+      if (parts[1] !== '00000000' || parts[7] !== '00000000') continue;
+      const value = Number.parseInt(parts[2], 16);
+      const gateway = Number.isFinite(value)
+        ? [value & 255, (value >>> 8) & 255, (value >>> 16) & 255, (value >>> 24) & 255].join('.')
+        : null;
+      return { name: parts[0], gateway };
+    }
+  } catch {
+    // /proc/net/route is Linux-only.
+  }
+  return { name: null, gateway: null };
+}
+
+function countConnections() {
+  let established = 0;
+  let listening = 0;
+  let total = 0;
+  for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    try {
+      const lines = readFileSync(file, 'utf8').split('\n').slice(1).filter(Boolean);
+      for (const line of lines) {
+        const state = line.trim().split(/\s+/)[3];
+        if (!state) continue;
+        total += 1;
+        if (state === '01') established += 1;
+        else if (state === '0A') listening += 1;
+      }
+    } catch {
+      // tcp6 is optional.
+    }
+  }
+  return { total, established, listening };
+}
+
+function readNetworkSnapshot() {
+  const at = Date.now();
+  let counters = readNetCounters();
+  const addresses = osNetworkInterfaces();
+  if (!counters.length) {
+    counters = Object.keys(addresses)
+      .filter((name) => name !== 'lo')
+      .map((name) => ({
+        name,
+        rx: 0,
+        tx: 0,
+        rxPackets: 0,
+        txPackets: 0,
+        rxErrors: 0,
+        txErrors: 0,
+      }));
+  }
+  const previous =
+    netSample && at - netSample.at > 0 && at - netSample.at <= NET_SAMPLE_WINDOW_MS
+      ? netSample
+      : null;
+  const seconds = previous ? Math.max(1, (at - previous.at) / 1000) : 0;
+  const route = readDefaultRoute();
+  const interfaces = counters
+    .filter((counter) => !/^(veth|br-|docker|cni|virbr|lo)/.test(counter.name))
+    .map((counter) => {
+      const before = previous?.counters.find((item) => item.name === counter.name) || null;
+      const meta = readNetMeta(counter.name);
+      const external = (addresses[counter.name] || []).filter((entry) => !entry.internal);
+      return {
+        name: counter.name,
+        address:
+          external.find((entry) => entry.family === 'IPv4')?.address ||
+          external[0]?.address ||
+          null,
+        addresses: external.map((entry) => entry.address),
+        state: meta.state,
+        speedMbps: meta.speedMbps,
+        mtu: meta.mtu,
+        rx: counter.rx,
+        tx: counter.tx,
+        rxPerSec: before ? Math.max(0, Math.round((counter.rx - before.rx) / seconds)) : 0,
+        txPerSec: before ? Math.max(0, Math.round((counter.tx - before.tx) / seconds)) : 0,
+        rxErrors: counter.rxErrors,
+        txErrors: counter.txErrors,
+      };
+    })
+    .filter((item) => item.state === 'up' || item.address || item.rx > 0 || item.tx > 0);
+  interfaces.sort((a, b) => {
+    if (a.name === route.name) return -1;
+    if (b.name === route.name) return 1;
+    return b.rxPerSec + b.txPerSec - (a.rxPerSec + a.txPerSec);
+  });
+  netSample = { at, counters };
+  const totals = interfaces.reduce(
+    (acc, item) => ({
+      rx: acc.rx + item.rx,
+      tx: acc.tx + item.tx,
+      rxPerSec: acc.rxPerSec + item.rxPerSec,
+      txPerSec: acc.txPerSec + item.txPerSec,
+    }),
+    { rx: 0, tx: 0, rxPerSec: 0, txPerSec: 0 },
+  );
+  return {
+    defaultInterface: route.name,
+    gateway: route.gateway,
+    ...totals,
+    connections: countConnections(),
+    interfaces,
+  };
+}
+
 async function machineSnapshot() {
   const sampledAt = Date.now();
   let current = readCpuTimes();
@@ -3378,6 +3538,7 @@ async function machineSnapshot() {
   }));
   const cpu = Math.round(cpuDelta(current.overall, previous.overall) * 10) / 10;
   const memory = readMemoryInfo();
+  const network = readNetworkSnapshot();
   const processList = await readProcessList();
   const cpuInfo = osCpus()[0];
   return {
@@ -3392,6 +3553,7 @@ async function machineSnapshot() {
     uptime: Math.round(osUptime()),
     memory: memory.memory,
     swap: memory.swap,
+    network,
     processCount: processList.total,
     processes: processList.processes,
     fetchedAt: new Date().toISOString(),

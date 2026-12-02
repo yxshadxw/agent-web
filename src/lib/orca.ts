@@ -75,6 +75,32 @@ export type MachineProcess = {
   args: string;
 };
 
+export type MachineInterface = {
+  name: string;
+  address: string | null;
+  addresses: string[];
+  state: string;
+  speedMbps: number | null;
+  mtu: number | null;
+  rx: number;
+  tx: number;
+  rxPerSec: number;
+  txPerSec: number;
+  rxErrors: number;
+  txErrors: number;
+};
+
+export type MachineNetwork = {
+  defaultInterface: string | null;
+  gateway: string | null;
+  rx: number;
+  tx: number;
+  rxPerSec: number;
+  txPerSec: number;
+  connections: { total: number; established: number; listening: number };
+  interfaces: MachineInterface[];
+};
+
 export type MachineSnapshot = {
   ok: boolean;
   host: string;
@@ -100,6 +126,7 @@ export type MachineSnapshot = {
     free: number;
     percent: number;
   };
+  network?: MachineNetwork;
   processCount: number;
   processes: MachineProcess[];
   fetchedAt: string;
