@@ -10,7 +10,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
-import { homedir, hostname, tmpdir } from 'node:os';
+import {
+  cpus as osCpus,
+  freemem as osFreemem,
+  homedir,
+  hostname,
+  loadavg as osLoadavg,
+  tmpdir,
+  totalmem as osTotalmem,
+  uptime as osUptime,
+} from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { diffLines } from 'diff';
@@ -3232,6 +3241,163 @@ async function addProject(body) {
   };
 }
 
+const CPU_SAMPLE_WINDOW_MS = 10_000;
+let cpuSample = null;
+
+function readCpuTimes() {
+  try {
+    let overall = null;
+    const cores = [];
+    for (const line of readFileSync('/proc/stat', 'utf8').split('\n')) {
+      const match = /^(cpu\d*)\s+(.+)$/.exec(line);
+      if (!match) continue;
+      const values = match[2]
+        .trim()
+        .split(/\s+/)
+        .map((value) => Number(value) || 0);
+      const entry = {
+        idle: (values[3] || 0) + (values[4] || 0),
+        total: values.reduce((sum, value) => sum + value, 0),
+      };
+      if (match[1] === 'cpu') overall = entry;
+      else cores.push(entry);
+    }
+    if (overall && cores.length) return { overall, cores };
+  } catch {
+    // /proc/stat is Linux-only; fall back to os.cpus() below.
+  }
+  const cores = osCpus().map((core) => ({
+    idle: core.times.idle,
+    total: Object.values(core.times).reduce((sum, value) => sum + value, 0),
+  }));
+  const overall = cores.reduce(
+    (acc, core) => ({ idle: acc.idle + core.idle, total: acc.total + core.total }),
+    { idle: 0, total: 0 },
+  );
+  return { overall, cores };
+}
+
+function cpuDelta(current, previous) {
+  if (!previous) return 0;
+  const total = current.total - previous.total;
+  const idle = current.idle - previous.idle;
+  if (total <= 0) return 0;
+  return Math.max(0, Math.min(100, (1 - idle / total) * 100));
+}
+
+function percent(part, total) {
+  if (!total) return 0;
+  return Math.max(0, Math.min(100, (part / total) * 100));
+}
+
+function readMemoryInfo() {
+  const info = {};
+  try {
+    for (const line of readFileSync('/proc/meminfo', 'utf8').split('\n')) {
+      const match = /^([A-Za-z_]+):\s+(\d+)\s*kB$/.exec(line);
+      if (match) info[match[1]] = Number(match[2]) * 1024;
+    }
+  } catch {
+    // Non-Linux hosts fall back to os totals.
+  }
+  const total = info.MemTotal || osTotalmem();
+  const free = info.MemFree ?? osFreemem();
+  const available = info.MemAvailable ?? free;
+  const used = Math.max(0, total - available);
+  const cached = (info.Cached || 0) + (info.SReclaimable || 0);
+  const buffers = info.Buffers || 0;
+  const swapTotal = info.SwapTotal || 0;
+  const swapFree = info.SwapFree || 0;
+  return {
+    memory: {
+      total,
+      used,
+      free,
+      available,
+      cached,
+      buffers,
+      percent: percent(used, total),
+    },
+    swap: {
+      total: swapTotal,
+      used: Math.max(0, swapTotal - swapFree),
+      free: swapFree,
+      percent: percent(swapTotal - swapFree, swapTotal),
+    },
+  };
+}
+
+async function readProcessList(limit = 80) {
+  try {
+    const { stdout } = await execFileAsync(
+      'ps',
+      ['-eo', 'pid=,ppid=,pcpu=,pmem=,rss=,stat=,etime=,comm=,args='],
+      { timeout: 4_000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    const all = stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const parts = line.split(/\s+/);
+        const [pid, ppid, cpu, mem, rss, stat, etime, comm] = parts;
+        return {
+          pid: Number(pid),
+          ppid: Number(ppid),
+          cpu: Number(cpu) || 0,
+          mem: Number(mem) || 0,
+          rss: (Number(rss) || 0) * 1024,
+          stat: stat || '',
+          etime: etime || '',
+          command: comm || '',
+          args: parts.slice(8).join(' ') || comm || '',
+        };
+      })
+      .filter((item) => Number.isFinite(item.pid))
+      .sort((a, b) => b.cpu - a.cpu || b.rss - a.rss);
+    return { total: all.length, processes: all.slice(0, limit) };
+  } catch {
+    return { total: 0, processes: [] };
+  }
+}
+
+async function machineSnapshot() {
+  const sampledAt = Date.now();
+  let current = readCpuTimes();
+  let previous =
+    cpuSample && sampledAt - cpuSample.at <= CPU_SAMPLE_WINDOW_MS ? cpuSample.times : null;
+  if (!previous) {
+    previous = current;
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    current = readCpuTimes();
+  }
+  cpuSample = { at: Date.now(), times: current };
+  const cores = current.cores.map((core, index) => ({
+    index,
+    usage: Math.round(cpuDelta(core, previous.cores[index]) * 10) / 10,
+  }));
+  const cpu = Math.round(cpuDelta(current.overall, previous.overall) * 10) / 10;
+  const memory = readMemoryInfo();
+  const processList = await readProcessList();
+  const cpuInfo = osCpus()[0];
+  return {
+    ok: true,
+    host: hostname(),
+    platform: process.platform,
+    arch: process.arch,
+    cpuModel: (cpuInfo?.model || 'CPU').trim(),
+    cores,
+    cpu,
+    load: osLoadavg().map((value) => Math.round(value * 100) / 100),
+    uptime: Math.round(osUptime()),
+    memory: memory.memory,
+    swap: memory.swap,
+    processCount: processList.total,
+    processes: processList.processes,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
 async function route(req, res) {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   const path = url.pathname;
@@ -3245,6 +3411,21 @@ async function route(req, res) {
       freebuffConfigured: Boolean(readFreebuffCredentials()),
       cwd: process.cwd(),
     });
+    return;
+  }
+
+  if (method === 'GET' && path === '/system') {
+    try {
+      json(res, 200, await machineSnapshot());
+    } catch (error) {
+      json(res, 200, {
+        ok: false,
+        error: errorMessage(error),
+        cores: [],
+        processes: [],
+        fetchedAt: new Date().toISOString(),
+      });
+    }
     return;
   }
 

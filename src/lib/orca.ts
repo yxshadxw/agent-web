@@ -58,6 +58,54 @@ export type OrcaOverview = {
   };
 };
 
+export type MachineCore = {
+  index: number;
+  usage: number;
+};
+
+export type MachineProcess = {
+  pid: number;
+  ppid: number;
+  cpu: number;
+  mem: number;
+  rss: number;
+  stat: string;
+  etime: string;
+  command: string;
+  args: string;
+};
+
+export type MachineSnapshot = {
+  ok: boolean;
+  host: string;
+  platform: string;
+  arch: string;
+  cpuModel: string;
+  cores: MachineCore[];
+  cpu: number;
+  load: number[];
+  uptime: number;
+  memory: {
+    total: number;
+    used: number;
+    free: number;
+    available: number;
+    cached: number;
+    buffers: number;
+    percent: number;
+  };
+  swap: {
+    total: number;
+    used: number;
+    free: number;
+    percent: number;
+  };
+  processCount: number;
+  processes: MachineProcess[];
+  fetchedAt: string;
+  error?: string;
+};
+
 export type FreebuffUsage = {
   ok: boolean;
   configured: boolean;
@@ -361,6 +409,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const orcaApi = {
+  system: () => request<MachineSnapshot>('/system'),
   overview: async (refresh = false) => {
     try {
       return await request<OrcaOverview>(`/overview${refresh ? '?refresh=1' : ''}`);

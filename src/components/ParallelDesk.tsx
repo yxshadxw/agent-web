@@ -18,6 +18,7 @@ import {
   Clipboard,
   Clock3,
   Copy,
+  Cpu,
   ExternalLink,
   FileText,
   FolderPlus,
@@ -63,6 +64,7 @@ import { QuotaSection, type CodexQuotaSnapshot } from './Quota';
 import { InfoPanel, type LiveFileEntry, type TeamTreeAgent } from './InfoPanel';
 import { BackgroundRunChips, type BackgroundRunItem } from './BackgroundRunChips';
 import { AndroidModal } from './AndroidModal';
+import { MachineTab } from './MachineTab';
 import { ToolDiff, hasDiffSignal } from './ToolDiff';
 import {
   orcaApi,
@@ -101,7 +103,7 @@ import { smoothScrollToBottom } from '../lib/smoothScroll';
 import { RevealText } from './StreamText';
 import { saveSettings, THEME_OPTIONS, useAppSettings } from '../lib/preferences';
 
-type DeskTab = 'agents' | 'github' | 'instructions' | 'memory' | 'messages';
+type DeskTab = 'agents' | 'machine' | 'github' | 'instructions' | 'memory' | 'messages';
 type RunMode = 'single' | 'parallel';
 
 type QuickPick = {
@@ -271,6 +273,7 @@ function modelName(agent: string, id: string) {
 
 const TABS: { id: DeskTab; label: string }[] = [
   { id: 'agents', label: '에이전트' },
+  { id: 'machine', label: '머신' },
   { id: 'github', label: 'GitHub' },
   { id: 'instructions', label: '지침서' },
   { id: 'memory', label: '기억' },
@@ -1296,6 +1299,17 @@ export function ParallelDesk({ onClose }: { onClose: () => void }) {
                     role="menuitem"
                     onClick={() => {
                       setDeskMenuOpen(false);
+                      setTab('machine');
+                    }}
+                  >
+                    <span className="menu-ico"><Cpu size={16} /></span>
+                    <span>머신 상태</span>
+                  </button>
+                  <button
+                    className="menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setDeskMenuOpen(false);
                       setThemeOpen(true);
                     }}
                   >
@@ -1437,6 +1451,7 @@ export function ParallelDesk({ onClose }: { onClose: () => void }) {
                 text="왼쪽에서 프로젝트를 고르면 에이전트를 띄울 수 있어요."
               />
             )}
+            {tab === 'machine' && <MachineTab />}
             {tab === 'github' && selectedWorktree && (
               <GithubTab path={selectedWorktree.path} notify={notify} />
             )}
